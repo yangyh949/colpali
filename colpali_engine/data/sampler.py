@@ -22,12 +22,16 @@ class SingleDatasetBatchSampler(BatchSampler):
         global_batch_size: int,
         drop_last: bool = True,
         generator: Optional[torch.Generator] = None,
+        weights: Optional[List[float]] = None,
+        num_processes: int = 1,
     ):
         self.datasets = datasets
         self.global_batch_size = global_batch_size
         self.drop_last = drop_last
         self.generator = generator or torch.Generator()
         self.initial_seed = self.generator.initial_seed()
+        self.weights = weights
+        self.num_processes = num_processes
 
         # Calculate dataset sizes and create index mappings
         self.dataset_sizes = [len(dataset) for dataset in datasets]
@@ -42,7 +46,9 @@ class SingleDatasetBatchSampler(BatchSampler):
         self.current_positions = [0] * len(datasets)
 
         self.available_datasets = list(range(len(datasets)))
-        self.max_positions = [(size // self.global_batch_size) * self.global_batch_size for size in self.dataset_sizes]
+        # Each pick must cover num_processes batches so BatchSamplerShard gives every rank the same dataset
+        self._samples_per_pick = self.global_batch_size * self.num_processes
+        self.max_positions = [(size // self._samples_per_pick) * self._samples_per_pick for size in self.dataset_sizes]
 
     def __iter__(self) -> Iterator[List[int]]:
         # Reset state
@@ -58,6 +64,10 @@ class SingleDatasetBatchSampler(BatchSampler):
                 break  # nothing left to sample
 
             probs = torch.tensor(lengths, dtype=torch.float) / total_length
+            if self.weights is not None:
+                w = torch.tensor([self.weights[i] for i in self.available_datasets], dtype=torch.float)
+                probs = probs * w
+                probs = probs / probs.sum()
 
             # Pick dataset
             dataset_idx_in_available = torch.multinomial(probs, num_samples=1, generator=self.generator).item()
@@ -66,10 +76,8 @@ class SingleDatasetBatchSampler(BatchSampler):
             # Fetch batch
             dataset_indices = self.indices_per_dataset[dataset_idx]
             current_pos = self.current_positions[dataset_idx]
-            end_pos = current_pos + self.global_batch_size
-
+            end_pos = current_pos + self._samples_per_pick
             if end_pos <= self.max_positions[dataset_idx]:
-                batch_indices = [idx + self.cumsum_sizes[dataset_idx] for idx in dataset_indices[current_pos:end_pos]]
                 self.current_positions[dataset_idx] = end_pos
                 self.current_data_lengths[dataset_idx] = self.dataset_sizes[dataset_idx] - end_pos
 
@@ -77,9 +85,13 @@ class SingleDatasetBatchSampler(BatchSampler):
                 if end_pos >= self.max_positions[dataset_idx]:
                     self.available_datasets.remove(dataset_idx)
 
-                yield batch_indices
+                # Yield num_processes consecutive batches from the same dataset
+                for p in range(self.num_processes):
+                    start = current_pos + p * self.global_batch_size
+                    batch_indices = [idx + self.cumsum_sizes[dataset_idx] for idx in dataset_indices[start:start + self.global_batch_size]]
+                    yield batch_indices
             else:
-                # Not enough for a full batch
+                # Not enough for a full pick
                 self.available_datasets.remove(dataset_idx)
 
     def set_epoch(self, epoch):
@@ -104,4 +116,4 @@ class SingleDatasetBatchSampler(BatchSampler):
         return self.global_batch_size
 
     def __len__(self) -> int:
-        return sum(size // self.global_batch_size for size in self.dataset_sizes)
+        return sum((size // self._samples_per_pick) * self.num_processes for size in self.dataset_sizes)

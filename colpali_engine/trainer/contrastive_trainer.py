@@ -33,6 +33,7 @@ def concat_datasets(datasets: list[Dataset], batch_size: int) -> Dataset:
 
 class ContrastiveTrainer(Trainer):
     def __init__(self, loss_func, is_vision_model, compute_symetric_loss=False, *args, **kwargs):
+        train_dataset_weights = kwargs.pop("train_dataset_weights", None)
         if isinstance(kwargs["train_dataset"], list):
             train_dataset_list = kwargs["train_dataset"]
             kwargs["train_dataset"] = concat_datasets(train_dataset_list, batch_size=kwargs["args"].train_batch_size)
@@ -50,8 +51,12 @@ class ContrastiveTrainer(Trainer):
         self.is_vision_model = is_vision_model  # Unused argument, will be removed in 0.4.0
         self.args.remove_unused_columns = False  # Safety, don't remove dataset columns from dataloader
         self.train_dataset_list = train_dataset_list
+        self.train_dataset_weights = train_dataset_weights
         self.eval_dataset_list = eval_dataset_list
         self.compute_symetric_loss = compute_symetric_loss
+        self.query_prefix = self.data_collator.query_prefix
+        self.pos_prefix = self.data_collator.pos_doc_prefix
+        self.neg_prefix = self.data_collator.neg_doc_prefix
 
     def get_train_dataloader(self) -> DataLoader:
         """
@@ -116,7 +121,7 @@ class ContrastiveTrainer(Trainer):
 
         return self.accelerator.prepare(dataloader)
 
-    def _get_train_sampler(self) -> Optional[torch.utils.data.Sampler]:
+    def _get_train_sampler(self, dataset=None) -> Optional[torch.utils.data.Sampler]:
         if self.train_dataset_list is None:
             return super()._get_train_sampler()
 
@@ -130,6 +135,8 @@ class ContrastiveTrainer(Trainer):
             self.args.train_batch_size,
             drop_last=self.args.dataloader_drop_last,
             generator=generator,
+            weights=self.train_dataset_weights,
+            num_processes=self.accelerator.num_processes,
         )
 
     def _compute_loss_from_outputs(
