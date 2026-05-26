@@ -26,7 +26,8 @@ def concat_datasets(datasets: list[Dataset], batch_size: int) -> Dataset:
     for i in range(len(datasets)):
         if len(datasets[i]) % batch_size != 0:
             total_samples = (len(datasets[i]) // batch_size) * batch_size
-            datasets[i] = datasets[i].take(total_samples)
+            if hasattr(datasets[i], "take"):
+                datasets[i] = datasets[i].take(total_samples)
 
     return ConcatDataset(datasets)
 
@@ -36,7 +37,15 @@ class ContrastiveTrainer(Trainer):
         train_dataset_weights = kwargs.pop("train_dataset_weights", None)
         if isinstance(kwargs["train_dataset"], list):
             train_dataset_list = kwargs["train_dataset"]
-            kwargs["train_dataset"] = concat_datasets(train_dataset_list, batch_size=kwargs["args"].train_batch_size)
+            iterable = [ds for ds in train_dataset_list if isinstance(ds, torch.utils.data.IterableDataset)]
+            map_style = [ds for ds in train_dataset_list if not isinstance(ds, torch.utils.data.IterableDataset)]
+            if not map_style:
+                # All iterable: unwrap single dataset or let caller handle multiple
+                kwargs["train_dataset"] = iterable[0] if len(iterable) == 1 else train_dataset_list[0]
+                train_dataset_list = None
+            else:
+                kwargs["train_dataset"] = concat_datasets(map_style, batch_size=kwargs["args"].train_batch_size)
+                train_dataset_list = map_style
         else:
             train_dataset_list = None
 

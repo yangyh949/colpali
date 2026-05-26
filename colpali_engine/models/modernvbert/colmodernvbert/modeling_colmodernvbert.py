@@ -52,6 +52,18 @@ class ColModernVBert(ModernVBertPreTrainedModel):
         Returns:
         - torch.Tensor: Embeddings of shape (batch_size, num_tokens, dim)
         """
+        # When image_hidden_states are provided (preprocessed path), reshape from
+        # (B, num_images, patches, dim) → (total_blocks, patches, dim), filter
+        # padding blocks, and inject directly — bypassing the vision encoder.
+        if "image_hidden_states" in kwargs and kwargs["image_hidden_states"] is not None:
+            ihs = kwargs["image_hidden_states"]
+            if ihs.dim() == 4:
+                ihs = ihs.view(-1, ihs.shape[-2], ihs.shape[-1])
+            real_mask = ihs.abs().sum(dim=(-1, -2)) != 0
+            if not real_mask.any():
+                real_mask[0] = True
+            kwargs["image_hidden_states"] = ihs[real_mask].contiguous()
+
         outputs = self.model(*args, **kwargs)
         last_hidden_states = outputs[0]  # (batch_size, sequence_length, hidden_size)
         proj = self.custom_text_proj(last_hidden_states)

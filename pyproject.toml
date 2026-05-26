@@ -10,7 +10,7 @@ include = ["colpali_engine"]
 
 [project]
 name = "colpali_engine"
-dynamic = ["version"]
+version = "0.3.16"
 description = "The code used to train and run inference with the ColPali architecture."
 authors = [
     { name = "Manuel Faysse", email = "manuel.faysse@illuin.tech" },
